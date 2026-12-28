@@ -1,0 +1,10 @@
+<?php
+require __DIR__.'/../app/bootstrap.php';
+require_login();
+header('Content-Type: application/json; charset=utf-8');
+if($_SERVER['REQUEST_METHOD']!=='POST'){http_response_code(405);echo json_encode(['ok'=>false,'message'=>'Method tidak didukung']);exit;}
+$data=json_decode(file_get_contents('php://input'),true)??[];
+if(!hash_equals($_SESSION['csrf']??'',(string)($data['csrf']??''))){http_response_code(419);echo json_encode(['ok'=>false,'message'=>'Sesi keamanan berakhir']);exit;}
+$key=(string)($data['client_key']??'');$name=trim((string)($data['name']??''));$amount=(float)($data['amount']??0);$type=($data['type']??'expense')==='income'?'income':'expense';$date=(string)($data['transaction_date']??'');
+if(!preg_match('/^[a-f0-9-]{20,80}$/i',$key)||!$name||$amount<=0||!DateTime::createFromFormat('Y-m-d',$date)){http_response_code(422);echo json_encode(['ok'=>false,'message'=>'Data transaksi tidak valid']);exit;}
+try{$pdo=db();$pdo->prepare('INSERT IGNORE INTO sync_logs(family_id,user_id,client_key,result) VALUES(?,?,?,"success")')->execute([family_id(),user()['id'],$key]);$q=$pdo->prepare('SELECT id FROM transactions WHERE family_id=? AND idempotency_key=?');$q->execute([family_id(),'offline-'.$key]);$existing=$q->fetchColumn();if(!$existing){$cat=(int)($data['category_id']??0)?:null;$valid=$pdo->prepare('SELECT id FROM categories WHERE id=? AND family_id=? AND type=?');if($cat){$valid->execute([$cat,family_id(),$type]);$cat=$valid->fetchColumn()?:null;}$pdo->prepare('INSERT INTO transactions(family_id,user_id,type,category_id,transaction_date,name,amount,status,note,idempotency_key) VALUES(?,?,?,?,?,?,?,"confirmed",?,?)')->execute([family_id(),user()['id'],$type,$cat,$date,$name,$amount,trim((string)($data['note']??'')),'offline-'.$key]);}$pdo->prepare('UPDATE sync_logs SET result="success" WHERE family_id=? AND client_key=?')->execute([family_id(),$key]);echo json_encode(['ok'=>true,'message'=>'Transaksi tersinkronisasi']);}catch(Throwable $e){http_response_code(500);echo json_encode(['ok'=>false,'message'=>'Sinkronisasi gagal']);}
